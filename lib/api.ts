@@ -89,8 +89,6 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   response => response.data,
   error => {
-    console.error("API Error:", error)
-
     // 处理401错误，触发认证状态更新
     if (error.response?.status === 401) {
       if (typeof window !== "undefined") {
@@ -1230,6 +1228,9 @@ export const authApi = {
 
   // 获取当前用户信息
   getCurrentUser: (): Promise<{ data: AuthUser; permissions?: string[]; data_scope?: string }> => api.get("/me"),
+
+  changePassword: (currentPassword: string, newPassword: string): Promise<{ message: string }> =>
+    api.put("/me/password", { current_password: currentPassword, new_password: newPassword }),
 
   // 刷新token
   refreshToken: (): Promise<{ token: string }> => api.post("/auth/refresh"),

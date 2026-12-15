@@ -62,6 +62,7 @@ func SetupRoutes(r *gin.RouterGroup) {
 	{
 		// 当前用户信息
 		protected.GET("/me", handlers.GetCurrentUser)
+		protected.PUT("/me/password", handlers.ChangePassword)
 		protected.GET("/roles", handlers.PermissionAnyMiddleware("employee:assign_role", "role:view"), handlers.GetRoles)
 		protected.GET("/roles/:id", handlers.PermissionMiddleware("role:view"), handlers.GetRole)
 		protected.POST("/roles", handlers.PermissionMiddleware("role:create"), handlers.CreateRole)

@@ -203,8 +203,9 @@ type Employee struct {
 	ID            uint      `json:"id" gorm:"primaryKey"`
 	Name          string    `json:"name" gorm:"not null"`
 	Email         string    `json:"email" gorm:"unique;not null"`
-	DooTaskUserID *uint     `json:"-"`                 // DooTask用户ID，JSON中不返回
-	Password      string    `json:"-" gorm:"not null"` // 密码，JSON中不返回
+	DooTaskUserID *uint     `json:"-"`                           // DooTask用户ID，JSON中不返回
+	Password      string    `json:"-" gorm:"not null"`           // 密码，JSON中不返回
+	AuthVersion   uint      `json:"-" gorm:"not null;default:0"` // 修改或重置密码后，旧会话失效
 	Position      string    `json:"position"`
 	DepartmentID  uint      `json:"department_id"`
 	ManagerID     *uint     `json:"manager_id"`                   // 直属上级ID，可以为空

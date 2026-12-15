@@ -12,6 +12,42 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestEmployeeAuthVersionMigrationPreservesCredentials(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.Exec(`CREATE TABLE employees (id integer PRIMARY KEY, name text NOT NULL,
+		email text UNIQUE NOT NULL, password text NOT NULL, is_active numeric DEFAULT true)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO employees (id, name, email, password) VALUES (1, '员工', 'legacy@example.test', 'existing-hash')").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []uint{0, 1} {
+		if err := db.AutoMigrate(&Department{}, &Employee{}); err != nil {
+			t.Fatal(err)
+		}
+		var employee Employee
+		if err := db.Where("id = ? AND auth_version = ?", 1, version).First(&employee).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !employee.IsActive || employee.Password != "existing-hash" {
+			t.Fatal("migration changed the account or existing password")
+		}
+		if version == 0 {
+			if err := db.Model(&employee).Update("auth_version", 1).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestSeedAccessControlCreatesMVPCatalog(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:catalog-test-%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
 	if err != nil {

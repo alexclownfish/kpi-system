@@ -6,19 +6,22 @@ import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { Circle, CircleCheck } from "lucide-react"
-import { RefreshCw, CheckCircle, LogOut, Monitor, Sun, Moon, Palette, Shield, Activity } from "lucide-react"
+import { RefreshCw, CheckCircle, KeyRound, LogOut, Monitor, Sun, Moon, Palette, Shield, Activity } from "lucide-react"
 import { useAuth } from "@/lib/auth-context"
 import { useAppContext } from "@/lib/app-context"
+import { useDootaskContext } from "@/lib/dootask-context"
 import { useTheme } from "@/lib/theme-context"
 import { auditLogApi, getApiErrorMessage, settingsApi, type AuditLogEntry } from "@/lib/api"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
+import { ChangePassword } from "./change-password"
 
-type SettingTab = "appearance" | "system" | "diagnostics" | "logout"
+type SettingTab = "appearance" | "password" | "system" | "diagnostics" | "logout"
 
 export default function SettingsPage() {
   const { logout, isHR, hasPermission, user } = useAuth()
+  const { isDootask } = useDootaskContext()
   const { Confirm } = useAppContext()
   const { theme, setTheme } = useTheme()
   const [allowRegistration, setAllowRegistration] = useState(true)
@@ -106,6 +109,12 @@ export default function SettingsPage() {
       label: "外观设置",
       icon: <Palette className="w-4 h-4" />,
       available: true,
+    },
+    {
+      id: "password" as SettingTab,
+      label: "修改密码",
+      icon: <KeyRound className="w-4 h-4" />,
+      available: !isDootask,
     },
     {
       id: "system" as SettingTab,
@@ -356,11 +365,11 @@ export default function SettingsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         {/* 左侧导航菜单 - 小屏幕时显示在上方 */}
         <div className="lg:col-span-1">
-          <Card className="sticky top-6">
-            <CardHeader className="pb-3">
+          <Card className="py-2 lg:sticky lg:top-6 lg:py-6">
+            <CardHeader className="hidden pb-3 lg:grid">
               <CardTitle className="text-lg">设置菜单</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-2">
+            <CardContent className="flex flex-wrap gap-1 px-2 lg:block lg:space-y-2 lg:px-6">
               {menuItems
                 .filter(item => item.available)
                 .map((item) => (
@@ -368,13 +377,13 @@ export default function SettingsPage() {
                     key={item.id}
                     variant={activeTab === item.id ? "default" : "ghost"}
                     className={cn(
-                      "w-full justify-start text-left",
+                      "flex-1 max-lg:has-[>svg]:px-2 lg:w-full lg:justify-start",
                       item.id === "logout" && "text-destructive hover:text-destructive/90 hover:bg-destructive/10"
                     )}
                     onClick={() => handleMenuClick(item)}
                   >
                     {item.icon}
-                    <span className="ml-2">{item.label}</span>
+                    <span className="lg:ml-2">{item.label}</span>
                   </Button>
                 ))}
             </CardContent>
@@ -384,6 +393,7 @@ export default function SettingsPage() {
         {/* 右侧内容区域 */}
         <div className="lg:col-span-3">
           {activeTab === "appearance" && renderAppearanceContent()}
+          {activeTab === "password" && !isDootask && <ChangePassword />}
           {activeTab === "system" && isHR && renderSystemContent()}
           {activeTab === "diagnostics" && canViewDiagnostics && renderDiagnosticsContent()}
           {activeTab === "system" && !isHR && (

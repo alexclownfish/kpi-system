@@ -54,9 +54,10 @@ func jwtKey(token *jwt.Token) (interface{}, error) {
 
 // JWT Claims结构
 type Claims struct {
-	UserID uint   `json:"user_id"`
-	Email  string `json:"email"`
-	Role   string `json:"role"`
+	UserID      uint   `json:"user_id"`
+	Email       string `json:"email"`
+	Role        string `json:"role"`
+	AuthVersion uint   `json:"auth_version,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -93,9 +94,10 @@ type LoginResponse struct {
 func generateToken(user *models.Employee) (string, error) {
 	expirationTime := time.Now().Add(24 * time.Hour) // 24小时过期
 	claims := &Claims{
-		UserID: user.ID,
-		Email:  user.Email,
-		Role:   user.Role,
+		UserID:      user.ID,
+		Email:       user.Email,
+		Role:        user.Role,
+		AuthVersion: user.AuthVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -107,20 +109,39 @@ func generateToken(user *models.Employee) (string, error) {
 	return token.SignedString(jwtSecret)
 }
 
-// 验证JWT token
-func verifyToken(tokenString string) (*Claims, error) {
+// 普通请求、令牌刷新及通知流都必须校验同一份账号状态。
+func userForToken(tokenString string) (*models.Employee, error) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(tokenString, claims, jwtKey)
+	if err != nil || token == nil || !token.Valid || claims.UserID == 0 {
+		return nil, errors.New("无效的token")
+	}
 
+	var user models.Employee
+	if err := models.DB.Omit("Password").First(&user, claims.UserID).Error; err != nil {
+		return nil, errors.New("用户不存在")
+	}
+	if !user.IsActive {
+		return nil, errors.New("账户已被禁用")
+	}
+	if user.AuthVersion != claims.AuthVersion {
+		return nil, errors.New("登录已过期，请重新登录")
+	}
+	return &user, nil
+}
+
+func authenticateRequest(c *gin.Context) *models.Employee {
+	header := c.GetHeader("Authorization")
+	if header == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "缺少认证token"})
+		return nil
+	}
+	user, err := userForToken(strings.TrimPrefix(header, "Bearer "))
 	if err != nil {
-		return nil, err
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return nil
 	}
-
-	if !token.Valid {
-		return nil, jwt.ErrSignatureInvalid
-	}
-
-	return claims, nil
+	return user
 }
 
 // Register 用户注册
@@ -227,7 +248,7 @@ func Login(c *gin.Context) {
 	}
 
 	// 验证密码
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
+	if !matchesPassword(user.Password, req.Password) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "邮箱或密码错误"})
 		return
 	}
@@ -319,7 +340,11 @@ func LoginByDooTaskToken(c *gin.Context) {
 		user.Name = dooTaskUser.Nickname
 		user.DooTaskUserID = &dooTaskUser.UserID
 		user.Position = dooTaskUser.Profession
-		models.DB.Save(&user)
+		// 只同步个人资料，避免覆盖同时更新的登录凭据。
+		if err := models.DB.Model(&user).Select("Name", "DooTaskUserID", "Position").Updates(&user).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "用户资料同步失败"})
+			return
+		}
 	}
 
 	// 检查用户是否激活
@@ -358,35 +383,12 @@ func GetCurrentUser(c *gin.Context) {
 
 // RefreshToken 刷新token
 func RefreshToken(c *gin.Context) {
-	tokenString := c.GetHeader("Authorization")
-	if tokenString == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "缺少认证token"})
+	user := authenticateRequest(c)
+	if user == nil {
 		return
 	}
 
-	// 移除Bearer前缀
-	if len(tokenString) > 7 && tokenString[:7] == "Bearer " {
-		tokenString = tokenString[7:]
-	}
-
-	// 验证token（即使过期也要能解析）
-	claims := &Claims{}
-	token, err := jwt.ParseWithClaims(tokenString, claims, jwtKey)
-
-	if err != nil || token == nil || !token.Valid {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "无效的token"})
-		return
-	}
-
-	// 检查用户是否仍然存在
-	var user models.Employee
-	if err := models.DB.First(&user, claims.UserID).Error; err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户不存在"})
-		return
-	}
-
-	// 生成新的token
-	newToken, err := generateToken(&user)
+	newToken, err := generateToken(user)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Token生成失败"})
 		return
@@ -400,44 +402,11 @@ func RefreshToken(c *gin.Context) {
 // AuthMiddleware JWT认证中间件
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 标记为已认证
 		if c.GetBool("is_authenticated") {
 			return
 		}
-		c.Set("is_authenticated", true)
-
-		// 从请求头获取token
-		tokenString := c.GetHeader("Authorization")
-		if tokenString == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "缺少认证token"})
-			c.Abort()
-			return
-		}
-
-		// 移除Bearer前缀
-		if len(tokenString) > 7 && tokenString[:7] == "Bearer " {
-			tokenString = tokenString[7:]
-		}
-
-		// 验证token
-		claims, err := verifyToken(tokenString)
-		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "无效的token"})
-			c.Abort()
-			return
-		}
-
-		// 检查用户是否仍然存在且激活
-		var user models.Employee
-		if err := models.DB.First(&user, claims.UserID).Error; err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "用户不存在"})
-			c.Abort()
-			return
-		}
-
-		if !user.IsActive {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "账户已被禁用"})
-			c.Abort()
+		user := authenticateRequest(c)
+		if user == nil {
 			return
 		}
 		// Backfill the RBAC join row for users created before the MVP migration.
@@ -448,9 +417,11 @@ func AuthMiddleware() gin.HandlerFunc {
 		}
 
 		// 将用户信息存储在context中
-		c.Set("user_id", claims.UserID)
-		c.Set("user_email", claims.Email)
-		c.Set("user_role", claims.Role)
+		c.Set("is_authenticated", true)
+		c.Set("user_id", user.ID)
+		c.Set("auth_version", user.AuthVersion)
+		c.Set("user_email", user.Email)
+		c.Set("user_role", user.Role)
 		c.Set("user_name", user.Name)
 		c.Next()
 	}

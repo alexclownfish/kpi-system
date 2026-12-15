@@ -1081,7 +1081,9 @@ export default function HelpPage() {
             <div>
               <h5 className="font-medium text-sm mb-2">密码安全</h5>
               <ul className="text-sm text-muted-foreground space-y-1 ml-4">
-                <li>• 如需修改密码，请联系管理员</li>
+                <li>• 在「系统设置 → 修改密码」输入当前密码和两次新密码，点击「保存新密码」</li>
+                <li>• 修改成功后，所有设备都需要使用新密码重新登录</li>
+                <li>• 通过 DooTask 登录的用户请在 DooTask 中修改密码</li>
                 <li>• 不要与他人共享账户</li>
                 <li>• 发现异常登录及时报告</li>
               </ul>
@@ -1125,7 +1127,7 @@ export default function HelpPage() {
             <div>
               <h5 className="font-medium text-sm mb-2">Q: 忘记密码怎么办？</h5>
               <p className="text-sm text-muted-foreground ml-4">
-                A: 请联系您的 HR 或系统管理员重置密码。出于安全考虑，系统不支持用户自行重置密码。
+                A: 如果忘记了当前密码，请联系 HR 或系统管理员重置。通过 DooTask 登录的用户请在 DooTask 中找回密码。
               </p>
             </div>
             

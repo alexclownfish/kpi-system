@@ -384,7 +384,8 @@ func UpdateEmployee(c *gin.Context) {
 	}
 
 	// 密码重置属于 HR 管理操作，避免主管通过接口修改员工登录凭据。
-	if updateData.Password != "" {
+	resetPassword := updateData.Password != ""
+	if resetPassword {
 		if !HasPermission(c, "employee:edit") {
 			c.JSON(http.StatusForbidden, gin.H{
 				"error": "只有HR可以修改员工密码",
@@ -418,7 +419,8 @@ func UpdateEmployee(c *gin.Context) {
 		"is_active":     updateData.IsActive,
 	}
 
-	if updateData.Password != "" {
+	db := models.DB
+	if resetPassword {
 		hashedPassword, hashErr := bcrypt.GenerateFromPassword([]byte(updateData.Password), bcrypt.DefaultCost)
 		if hashErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
@@ -428,16 +430,24 @@ func UpdateEmployee(c *gin.Context) {
 			return
 		}
 		updateMap["password"] = string(hashedPassword)
+		updateMap["auth_version"] = employee.AuthVersion + 1
+		db = passwordDB()
 	}
 
-	tx := models.DB.Begin()
-	result = tx.Model(&employee).Updates(updateMap)
+	tx := db.Begin()
+	update := tx.Model(&employee)
+	if resetPassword {
+		update = update.Where("auth_version = ?", employee.AuthVersion)
+	}
+	result = update.Updates(updateMap)
 	if result.Error != nil {
 		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "更新员工失败",
-			"message": result.Error.Error(),
-		})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新员工失败"})
+		return
+	}
+	if resetPassword && result.RowsAffected != 1 {
+		tx.Rollback()
+		c.JSON(http.StatusConflict, gin.H{"error": "员工密码已变更，请刷新后重试"})
 		return
 	}
 	// Always reconcile both role representations. This also repairs legacy
@@ -447,16 +457,23 @@ func UpdateEmployee(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "员工角色更新失败"})
 		return
 	}
+	if resetPassword {
+		if err := recordPasswordAudit(tx, c, "reset_password", employee.ID); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "密码重置失败，请稍后重试"})
+			return
+		}
+	}
 	if err := tx.Commit().Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "员工更新失败"})
 		return
 	}
+	if resetPassword {
+		sseManager.DisconnectUser(employee.ID)
+	}
 	RecordAudit(c, "update_employee", "employee", strconv.FormatUint(employeeId, 10), "SUCCESS")
 	if updateData.Role != "" && LegacyRoleCode(updateData.Role) != LegacyRoleCode(employee.Role) {
 		RecordAuditDetails(c, "assign_role", "employee", strconv.FormatUint(employeeId, 10), "SUCCESS", "role="+LegacyRoleCode(updateData.Role))
-	}
-	if updateData.Password != "" {
-		RecordAudit(c, "reset_password", "employee", strconv.FormatUint(employeeId, 10), "SUCCESS")
 	}
 
 	// 获取完整的员工信息

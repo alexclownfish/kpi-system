@@ -7,30 +7,16 @@ import (
 	"sync"
 	"time"
 
-	"dootask-kpi-server/models"
-
 	"github.com/gin-gonic/gin"
 )
 
 // ValidateTokenAndGetUserID 验证token并获取用户ID
 func ValidateTokenAndGetUserID(tokenString string) (uint, error) {
-	// 验证token
-	claims, err := verifyToken(tokenString)
+	user, err := userForToken(tokenString)
 	if err != nil {
 		return 0, err
 	}
-
-	// 检查用户是否存在且激活
-	var user models.Employee
-	if err := models.DB.First(&user, claims.UserID).Error; err != nil {
-		return 0, err
-	}
-
-	if !user.IsActive {
-		return 0, fmt.Errorf("用户账户已被禁用")
-	}
-
-	return claims.UserID, nil
+	return user.ID, nil
 }
 
 // SSE消息结构
@@ -90,6 +76,15 @@ func (m *SSEManager) AddConnection(userID uint, connectionID string, conn *SSECo
 	m.userConns[userID] = append(m.userConns[userID], connectionID)
 
 	fmt.Printf("用户 %d 创建新连接 %s，当前连接数: %d\n", userID, connectionID, len(m.userConns[userID]))
+}
+
+// DisconnectUser 在密码变更提交后通知旧连接退出，由各自的请求清理连接。
+func (m *SSEManager) DisconnectUser(userID uint) {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	for _, id := range m.userConns[userID] {
+		m.connections[id].CancelFunc()
+	}
 }
 
 // 移除连接
@@ -261,6 +256,12 @@ func SSEHandler(c *gin.Context) {
 		sseManager.RemoveConnection(conn.ConnectionID)
 	}()
 
+	// 防止验证令牌后、登记连接前发生改密，漏掉断开通知。
+	if _, err := ValidateTokenAndGetUserID(token); err != nil || ctx.Err() != nil {
+		c.String(http.StatusUnauthorized, "event: error\ndata: {\"error\": \"认证失败\"}\n\n")
+		return
+	}
+
 	// 发送初始连接确认消息
 	initialMessage := SSEMessage{
 		Type: "connected",
@@ -301,7 +302,7 @@ func SSEHandler(c *gin.Context) {
 			conn.LastPing = time.Now()
 
 		case message, ok := <-conn.Channel:
-			if !ok {
+			if !ok || ctx.Err() != nil {
 				return
 			}
 
