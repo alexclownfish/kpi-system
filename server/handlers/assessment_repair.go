@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type assessmentMigrationRequest struct {
@@ -142,7 +143,7 @@ func ApplyAssessmentMigration(c *gin.Context) {
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
 		for _, plan := range plans {
 			var evaluation models.KPIEvaluation
-			if err := ApplyEvaluationScope(tx, actorID).First(&evaluation, plan.EvaluationID).Error; err != nil {
+			if err := ApplyEvaluationScope(tx, actorID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&evaluation, plan.EvaluationID).Error; err != nil {
 				return fmt.Errorf("考核%d不在管理范围内", plan.EvaluationID)
 			}
 			current, err := parseEvaluationSnapshot(evaluation.TemplateSnapshotJSON)

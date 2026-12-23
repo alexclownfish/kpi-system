@@ -1,6 +1,7 @@
 "use client"
 
-import { createContext, useContext, useEffect, useState } from "react"
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
+import { isAxiosError } from "axios"
 import { authApi, LoginRequest, RegisterRequest, type AuthUser } from "@/lib/api"
 import { useDootaskContext } from "./dootask-context"
 
@@ -28,6 +29,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [userId, setUserId] = useState<number>(0)
   const [loading, setLoading] = useState(true)
+  const refreshSequence = useRef(0)
+
+  const logout = useCallback(() => {
+    refreshSequence.current++
+    authApi.logout()
+    setUser(null)
+  }, [])
+
+  const refreshUser = useCallback(async () => {
+    const token = authApi.getToken()
+    if (!token) return
+    const sequence = ++refreshSequence.current
+    const isCurrent = () => sequence === refreshSequence.current && token === authApi.getToken()
+    try {
+      const response = await authApi.getCurrentUser()
+      if (!isCurrent()) return
+      const currentUser = { ...response.data, permissions: response.permissions, data_scope: response.data_scope }
+      setUser(currentUser)
+      authApi.setAuth(token, currentUser)
+    } catch (error) {
+      // A transient refresh failure must not discard the session or open forms.
+      if (isCurrent() && isAxiosError(error) && error.response?.status === 401) logout()
+    }
+  }, [logout])
 
   // 初始化时检查用户状态
   useEffect(() => {
@@ -42,17 +67,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (token && savedUser) {
           setUser(savedUser)
-          // 验证token是否仍然有效
-          try {
-            const response = await authApi.getCurrentUser()
-            const currentUser = { ...response.data, permissions: response.permissions, data_scope: response.data_scope }
-            setUser(currentUser)
-            authApi.setAuth(token, currentUser)
-          } catch {
-            // Token无效，清除本地存储
-            authApi.logout()
-            setUser(null)
-          }
+          await refreshUser()
         }
       } catch (error) {
         console.error("初始化认证失败:", error)
@@ -64,7 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     initializeAuth()
-  }, [dooTaskLoading])
+  }, [dooTaskLoading, refreshUser])
 
   useEffect(() => {
     setUserId(user?.id || 0)
@@ -95,26 +110,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(registeredUser)
     } catch (error) {
       throw error
-    }
-  }
-
-  const logout = () => {
-    authApi.logout()
-    setUser(null)
-  }
-
-  const refreshUser = async () => {
-    try {
-      const response = await authApi.getCurrentUser()
-      const currentUser = { ...response.data, permissions: response.permissions, data_scope: response.data_scope }
-      setUser(currentUser)
-      const token = authApi.getToken()
-      if (token) {
-        authApi.setAuth(token, currentUser)
-      }
-    } catch (error) {
-      console.error("刷新用户信息失败:", error)
-      logout()
     }
   }
 

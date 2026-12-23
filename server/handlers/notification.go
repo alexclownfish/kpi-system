@@ -9,6 +9,9 @@ import (
 
 // 通知事件类型
 const (
+	EventAccessChanged            = "access_changed"
+	EventScorerAssignmentsChanged = "scorer_assignments_changed"
+
 	// 绩效评估相关事件
 	EventEvaluationCreated      = "evaluation_created"
 	EventEvaluationUpdated      = "evaluation_updated"
@@ -31,6 +34,19 @@ const (
 	EventObjectionSubmitted = "objection_submitted" // 员工提交异议
 	EventObjectionHandled   = "objection_handled"   // HR处理异议
 )
+
+// Send only an invalidation after commit. A previous assignee may no longer
+// have permission to see the evaluation, even though their list went stale.
+// With no user IDs, changes to the department hierarchy concern all sessions.
+func notifyAccessChanged(userIDs ...uint) {
+	sseManager.sendInvalidation(EventAccessChanged, userIDs)
+}
+
+func notifyScorersChanged(userIDs []uint) {
+	if len(userIDs) > 0 {
+		sseManager.sendInvalidation(EventScorerAssignmentsChanged, userIDs)
+	}
+}
 
 // 通知服务
 type NotificationService struct{}

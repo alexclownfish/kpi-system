@@ -148,7 +148,8 @@ func PreviewEvaluationTemplate(c *gin.Context) {
 		var scorer models.Employee
 		if err := models.DB.First(&scorer, scorerID).Error; err == nil {
 			scorerEntries[scorerType] = scorerMatchEntry{ID: scorer.ID, Name: scorer.Name, Email: scorer.Email}
-			candidates = append(candidates, scorerMatchCandidate{ScorerType: scorerType, ID: scorer.ID, Name: scorer.Name, Email: scorer.Email})
+			duty, _, _ := strings.Cut(scorerType, ":")
+			candidates = append(candidates, scorerMatchCandidate{ScorerType: duty, ID: scorer.ID, Name: scorer.Name, Email: scorer.Email})
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {

@@ -434,6 +434,8 @@ func UpdateEmployee(c *gin.Context) {
 		db = passwordDB()
 	}
 
+	previousEmployee := employee
+	sync := newScorerSync(c)
 	tx := db.Begin()
 	update := tx.Model(&employee)
 	if resetPassword {
@@ -464,6 +466,11 @@ func UpdateEmployee(c *gin.Context) {
 			return
 		}
 	}
+	if err := sync.employeeChanged(tx, c, previousEmployee, employee); err != nil {
+		tx.Rollback()
+		c.JSON(500, gin.H{"error": "更新员工或同步评分人失败，未保存变更"})
+		return
+	}
 	if err := tx.Commit().Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "员工更新失败"})
 		return
@@ -471,6 +478,8 @@ func UpdateEmployee(c *gin.Context) {
 	if resetPassword {
 		sseManager.DisconnectUser(employee.ID)
 	}
+	notifyScorersChanged(sync.users)
+	notifyAccessChanged(employee.ID)
 	RecordAudit(c, "update_employee", "employee", strconv.FormatUint(employeeId, 10), "SUCCESS")
 	if updateData.Role != "" && LegacyRoleCode(updateData.Role) != LegacyRoleCode(employee.Role) {
 		RecordAuditDetails(c, "assign_role", "employee", strconv.FormatUint(employeeId, 10), "SUCCESS", "role="+LegacyRoleCode(updateData.Role))
@@ -480,8 +489,9 @@ func UpdateEmployee(c *gin.Context) {
 	models.DB.Preload("Department").Preload("Manager").First(&employee, employee.ID)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "员工更新成功",
-		"data":    employee,
+		"message":     "员工更新成功",
+		"scorer_sync": sync,
+		"data":        employee,
 	})
 }
 

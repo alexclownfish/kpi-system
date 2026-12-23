@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -10,6 +11,48 @@ import (
 	"dootask-kpi-server/models"
 	"github.com/gin-gonic/gin"
 )
+
+func observeRefreshes(t *testing.T, userID uint, tab string) <-chan SSEMessage {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	id := t.Name() + "-" + tab
+	events := make(chan SSEMessage, 8)
+	sseManager.AddConnection(userID, id, &SSEConnection{
+		UserID: userID, ConnectionID: id, Channel: events, Context: ctx, CancelFunc: cancel,
+	})
+	t.Cleanup(func() { sseManager.RemoveConnection(id) })
+	return events
+}
+
+func expectRefresh(t *testing.T, stream <-chan SSEMessage, event string) {
+	t.Helper()
+	select {
+	case message := <-stream:
+		data, ok := message.Data.(map[string]string)
+		if message.Type != event || !ok || len(data) != 1 || data["timestamp"] == "" {
+			t.Fatalf("unexpected refresh signal: %+v", message)
+		}
+	default:
+		t.Fatalf("missing %s event", event)
+	}
+}
+
+func TestScorerRefreshIsTargetedAndDepartmentRefreshBroadcasts(t *testing.T) {
+	previous := observeRefreshes(t, 10, "previous")
+	next := observeRefreshes(t, 11, "next")
+	other := observeRefreshes(t, 12, "other")
+	notifyScorersChanged(nil)
+	notifyScorersChanged([]uint{10, 11, 11})
+	expectRefresh(t, previous, "scorer_assignments_changed")
+	expectRefresh(t, next, "scorer_assignments_changed")
+	if len(previous)+len(next)+len(other) != 0 {
+		t.Fatal("duplicate or unrelated scorer notifications")
+	}
+	notifyAccessChanged()
+	for _, stream := range []<-chan SSEMessage{previous, next, other} {
+		expectRefresh(t, stream, "access_changed")
+	}
+}
 
 func TestSystemRolePermissionEditing(t *testing.T) {
 	setupPermissionDB(t)
@@ -43,6 +86,9 @@ func TestSystemRolePermissionEditing(t *testing.T) {
 	db.Create(&member)
 	db.Create(&models.UserRole{UserID: admin.ID, RoleID: adminRole.ID})
 	db.Create(&models.UserRole{UserID: member.ID, RoleID: target.ID})
+	memberTab := observeRefreshes(t, member.ID, "member")
+	secondTab := observeRefreshes(t, member.ID, "member-second")
+	adminTab := observeRefreshes(t, admin.ID, "admin")
 	actor := admin.ID
 	r := gin.New()
 	r.PUT("/roles/:id", func(c *gin.Context) { c.Set("user_id", actor) }, PermissionMiddleware("role:edit"), UpdateRole)
@@ -57,6 +103,8 @@ func TestSystemRolePermissionEditing(t *testing.T) {
 	}
 	payload := RoleMutationRequest{Name: target.Name, Description: "定制项目权限", DataScopeCode: "SELF", PermissionIDs: []uint{permissions[3].ID}}
 	request(target.ID, payload, 200)
+	expectRefresh(t, memberTab, "access_changed")
+	expectRefresh(t, secondTab, "access_changed")
 	if !UserHasPermission(member.ID, "assessment:review") || UserHasPermission(member.ID, "role:edit") {
 		t.Fatal("saved target permission not enforced")
 	}
@@ -85,6 +133,9 @@ func TestSystemRolePermissionEditing(t *testing.T) {
 	actor = member.ID
 	payload.PermissionIDs = nil
 	request(target.ID, payload, 403)
+	if len(memberTab)+len(secondTab)+len(adminTab) != 0 {
+		t.Fatal("a denied or unrelated role edit emitted refresh signals")
+	}
 	actor = admin.ID
 	request(target.ID, payload, 200)
 	if len(UserPermissions(member.ID)) != 0 || UserHasPermission(member.ID, "assessment:review") {

@@ -286,10 +286,10 @@ func auditEvaluation(db *gorm.DB, evaluation models.KPIEvaluation) []assessmentA
 		add("duplicate", "manual_review", "DUPLICATE_LEGACY_SCORES", "同一考核指标存在重复旧评分记录", map[string]any{"item_ids": duplicateItemIDs}, false)
 	}
 	var duplicateTaskItems []uint
-	if err := db.Model(&models.EvaluationScoringTask{}).Select("item_id").Where("evaluation_id = ?", evaluation.ID).Group("item_id, scorer_user_id").Having("COUNT(*) > 1").Pluck("item_id", &duplicateTaskItems).Error; err != nil {
+	if err := db.Model(&models.EvaluationScoringTask{}).Select("item_id").Where("evaluation_id = ?", evaluation.ID).Group("item_id, scorer_user_id, scorer_type").Having("COUNT(*) > 1").Pluck("item_id", &duplicateTaskItems).Error; err != nil {
 		add("duplicate", "error", "DUPLICATE_TASK_READ_FAILED", "读取重复评分任务失败", map[string]any{"reason": err.Error()}, false)
 	} else if len(duplicateTaskItems) > 0 {
-		add("duplicate", "manual_review", "DUPLICATE_SCORING_TASKS", "同一考核指标与评分人存在重复评分任务", map[string]any{"item_ids": duplicateTaskItems}, false)
+		add("duplicate", "manual_review", "DUPLICATE_SCORING_TASKS", "同一考核指标、评分人和职责存在重复评分任务", map[string]any{"item_ids": duplicateTaskItems}, false)
 	}
 	if !snapshot.Legacy {
 		for _, item := range snapshot.Items {

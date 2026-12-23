@@ -75,6 +75,7 @@ import { useNotification } from "@/lib/notification-context"
 import { generateInputPlaceholder, getPeriodValue, isUnknown, scoreInputValidation, formatScore } from "@/lib/utils"
 import { EmployeeCombobox, EmployeeSelector } from "@/components/employee-selector"
 import { EvaluationScoringTaskList } from "@/components/evaluation-scoring-task-list"
+import { EvaluationScorerSync, ScorerChoices } from "@/components/evaluation-scorer-sync"
 import { EvaluationSelfScoreList } from "@/components/evaluation-self-score-list"
 import { Pagination, usePagination } from "@/components/pagination"
 import { LoadingInline } from "@/components/loading"
@@ -134,6 +135,9 @@ export default function EvaluationsPage() {
   const [submitObjectionDialogOpen, setSubmitObjectionDialogOpen] = useState(false) // 员工提交异议对话框
   const [handleObjectionDialogOpen, setHandleObjectionDialogOpen] = useState(false) // HR处理异议对话框
   const [selectedEvaluation, setSelectedEvaluation] = useState<KPIEvaluation | null>(null)
+  const [syncEvaluation, setSyncEvaluation] = useState<KPIEvaluation | null>(null)
+  const canSyncScorers = hasPermission("assessment:view") && hasPermission("assessment:edit") &&
+    hasPermission("responsibility:edit") && ["ALL", "DEPARTMENT", "DEPARTMENT_TREE"].includes(currentUser?.data_scope || "")
   const [scores, setScores] = useState<KPIScore[]>([])
   const [activeTab, setActiveTab] = useState("details")
   const showsCanonicalSummary = selectedEvaluation ? isNewWorkflowEvaluation(selectedEvaluation) : false
@@ -142,6 +146,7 @@ export default function EvaluationsPage() {
   const [isSubmittingObjection, setIsSubmittingObjection] = useState(false)
   const [confirmation, setConfirmation] = useState<EvaluationConfirmation | null>(null)
   const [signoffSupplements, setSignoffSupplements] = useState<EvaluationSignoffSupplement[]>([])
+  const [assignmentRevision, setAssignmentRevision] = useState(0)
   const [workflowTaskSummary, setWorkflowTaskSummary] = useState<{
     workflow_state: string
     completion: { required: number; submitted: number; blocking: number }
@@ -254,6 +259,16 @@ export default function EvaluationsPage() {
     allocation_ratio: "",
   })
   const [templatePreview, setTemplatePreview] = useState<EvaluationTemplateMatchPreview | null>(null)
+  const [newScorers, setNewScorers] = useState<Record<string, number>>({})
+  const initialChoices = canSyncScorers && formData.employee_ids.length === 1 &&
+    templatePreview?.workflow_mode === "enabled" && templatePreview.ready &&
+    String(templatePreview.template.id) === formData.template_id
+    ? ["PRODUCT_MANAGER", "PM"].map(code => ({
+        scorer_type: code,
+        selected_id: 0,
+        candidates: (templatePreview.scorer_candidates || []).filter(person => person.scorer_type === code),
+      })).filter(choice => choice.candidates.length > 1)
+    : []
   const [templatePreviewLoading, setTemplatePreviewLoading] = useState(false)
   const [templatePreviewError, setTemplatePreviewError] = useState("")
 
@@ -595,6 +610,14 @@ export default function EvaluationsPage() {
 
       const messageType = message.type
       const eventData = message.data
+      if (messageType === "scorer_assignments_changed") {
+        void fetchEvaluations()
+        if (selectedEvaluation && scoreDialogOpen) {
+          setAssignmentRevision(value => value + 1)
+          void fetchWorkflowTaskSummary(selectedEvaluation.id)
+        }
+        return
+      }
 
       // 只有业务通知消息才有这些属性
       if (messageType.includes("evaluation")) {
@@ -629,7 +652,7 @@ export default function EvaluationsPage() {
     })
 
     return unsubscribe
-  }, [fetchEvaluations, onMessage, selectedEvaluation])
+  }, [fetchEvaluations, onMessage, selectedEvaluation, scoreDialogOpen])
 
   useEffect(() => {
     fetchEvaluations()
@@ -640,6 +663,7 @@ export default function EvaluationsPage() {
   }, [])
 
   useEffect(() => {
+    setNewScorers({})
     const employeeId = formData.employee_ids.length === 1 ? Number(formData.employee_ids[0]) : 0
     if (!employeeId) {
       setTemplatePreview(null)
@@ -1045,6 +1069,7 @@ export default function EvaluationsPage() {
           month: formData.period === "monthly" ? formData.month : undefined,
           quarter: formData.period === "quarterly" ? formData.quarter : undefined,
           project_name: projectName || undefined,
+          scorer_selections: initialChoices.length && Object.keys(newScorers).length ? newScorers : undefined,
           allocation_ratio: allocationRatio,
           status: "pending",
           total_score: 0,
@@ -2248,7 +2273,7 @@ export default function EvaluationsPage() {
                         <Badge variant="outline">计算版本 {templatePreview.template.calculation_version}</Badge>
                       </div>
                       <div className="text-muted-foreground">
-                        评分人：{(templatePreview.scorer_candidates?.length
+                        匹配到的评分人：{(templatePreview.scorer_candidates?.length
                           ? templatePreview.scorer_candidates.map((scorer) => `${scorer.scorer_type}=${scorer.name}`).join("、")
                           : Object.entries(templatePreview.scorers).map(([type, scorer]) => `${type}=${scorer.name}`).join("、")) || "未配置"}
                       </div>
@@ -2264,7 +2289,10 @@ export default function EvaluationsPage() {
                     <Label htmlFor="template">考核模板</Label>
                     <Select
                       value={formData.template_id}
-                      onValueChange={value => setFormData({ ...formData, template_id: value })}
+                      onValueChange={value => {
+                        setNewScorers({})
+                        setFormData({ ...formData, template_id: value })
+                      }}
                     >
                       <SelectTrigger>
                         <SelectValue placeholder="选择模板" />
@@ -2375,6 +2403,12 @@ export default function EvaluationsPage() {
                       />
                     </div>
                   </div>
+                  {initialChoices.length > 0 && (
+                    <div className="space-y-2 rounded-lg border p-3 text-sm">
+                      <ScorerChoices creating choices={initialChoices} selections={newScorers} onChange={setNewScorers} disabled={isCreatingEvaluation} />
+                      <p className="text-xs text-muted-foreground">可按本次项目指定一位评分人。保留默认选项时，同一指标由所有匹配人员评分后取平均。</p>
+                    </div>
+                  )}
                 </form>
               </DialogBody>
               <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:space-x-2 sm:gap-0">
@@ -2758,7 +2792,10 @@ export default function EvaluationsPage() {
                         evaluation.employee?.department?.name
                       )}
                     </TableCell>
-                    <TableCell>{evaluation.template?.name}</TableCell>
+                    <TableCell>
+                      {evaluation.template?.name}
+                      {evaluation.project_name && <div className="text-xs text-muted-foreground">{evaluation.project_name}</div>}
+                    </TableCell>
                     <TableCell>{getPeriodValue(evaluation)}</TableCell>
                     <TableCell>
                       <div className="text-lg font-semibold">{formatScore(evaluation.total_score)}</div>
@@ -2799,6 +2836,13 @@ export default function EvaluationsPage() {
                         <Button variant="outline" size="sm" onClick={() => handleViewDetails(evaluation)}>
                           <Eye className="w-4 h-4" />
                         </Button>
+                        {canSyncScorers && evaluation.calculation_version === "weighted-v2" &&
+                          ["draft", "self_evaluating", "scoring", "awaiting_review"].includes(evaluation.status) && (
+                            <Button variant="outline" size="sm" onClick={() => setSyncEvaluation(evaluation)}>
+                              <RefreshCcw className="size-4" />
+                              同步评分人
+                            </Button>
+                          )}
                         {hasPermission("assessment:delete") && (
                           <Button
                             variant="outline"
@@ -2834,6 +2878,15 @@ export default function EvaluationsPage() {
           )}
         </CardContent>
       </Card>
+
+      {canSyncScorers && syncEvaluation && (
+        <EvaluationScorerSync
+          key={syncEvaluation.id}
+          evaluation={syncEvaluation}
+          onClose={() => setSyncEvaluation(null)}
+          onUpdated={fetchEvaluations}
+        />
+      )}
 
       {/* 评分详情对话框 */}
       <Dialog open={scoreDialogOpen} onOpenChange={setScoreDialogOpen}>
@@ -2933,6 +2986,7 @@ export default function EvaluationsPage() {
                 <EvaluationScoringTaskList
                   key={`${selectedEvaluation.id}-${selectedEvaluation.status}`}
                   evaluationId={selectedEvaluation.id}
+                  assignmentRevision={assignmentRevision}
                   onUpdated={async () => {
                     const response = await evaluationApi.getById(selectedEvaluation.id)
                     setSelectedEvaluation(response.data)

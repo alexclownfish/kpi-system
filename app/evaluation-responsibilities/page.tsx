@@ -1,5 +1,6 @@
 "use client"
 
+import { scorerSyncMessage } from "@/lib/scorer-sync"
 import { useCallback, useEffect, useState } from "react"
 import axios from "axios"
 import { Edit, Plus, Power, RefreshCw } from "lucide-react"
@@ -98,10 +99,11 @@ export default function EvaluationResponsibilitiesPage() {
     try {
       setSaving(true)
       const payload: { code: string; name: string; scope_type: "company" | "department" | "position"; department_id: number | null; position_type: string; user_id: number; active: boolean } = { code: form.code, name: form.name.trim(), scope_type: form.scope_type, department_id: form.department_id ? Number(form.department_id) : null, position_type: form.position_type.trim(), user_id: Number(form.user_id), active: form.active }
-      if (editing) await evaluationResponsibilityApi.update(editing.id, payload)
-      else await evaluationResponsibilityApi.create(payload)
+      const result = editing
+        ? await evaluationResponsibilityApi.update(editing.id, payload)
+        : await evaluationResponsibilityApi.create(payload)
       setOpen(false)
-      await Alert("保存成功", "职责配置已保存；只会影响后续新建考核，已创建考核不变。")
+      await Alert("保存成功", "职责配置已保存。" + scorerSyncMessage(result.scorer_sync))
       await load()
     } catch (error) {
       await Alert("保存失败", errorMessage(error))
@@ -111,10 +113,10 @@ export default function EvaluationResponsibilitiesPage() {
   }
 
   const deactivate = async (item: EvaluationResponsibility) => {
-    if (!(await Confirm("停用评分职责", `确定停用“${item.name} - ${item.user_name || item.user_id}”吗？`))) return
+    if (!(await Confirm("停用评分职责", `确定停用“${item.name} - ${item.user_name || item.user_id}”吗？未评分任务将按有效职责重新分配。没有接任人时保留原任务。`))) return
     try {
-      await evaluationResponsibilityApi.deactivate(item.id)
-      await Alert("已停用", "已创建考核的评分任务不会被改写。")
+      const result = await evaluationResponsibilityApi.deactivate(item.id)
+      await Alert("已停用", "评分职责已停用。" + scorerSyncMessage(result.scorer_sync))
       await load()
     } catch (error) {
       await Alert("停用失败", errorMessage(error))
@@ -124,7 +126,7 @@ export default function EvaluationResponsibilitiesPage() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div><h1 className="text-2xl font-bold">评分职责</h1><p className="text-sm text-muted-foreground">将项目经理、部门负责人等业务评分职责绑定到具体用户和作用域，不依赖系统角色名称。</p></div>
+        <div><h1 className="text-2xl font-bold">评分职责</h1><p className="text-sm text-muted-foreground">更换评分人会同步进行中考核的未评分任务，已提交评分保留。多人匹配时，可在考核管理中单独指定产品经理或项目经理。</p></div>
         <div className="flex gap-2"><Button variant="outline" disabled={loading || saving} onClick={load}><RefreshCw className="mr-2 h-4 w-4" />刷新</Button>{canCreate && <Button disabled={loading || !!loadError} onClick={openCreate}><Plus className="mr-2 h-4 w-4" />新增职责</Button>}</div>
       </div>
       <Card><CardHeader><CardTitle>当前配置</CardTitle></CardHeader><CardContent>

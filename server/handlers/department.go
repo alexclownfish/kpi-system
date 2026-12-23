@@ -255,11 +255,29 @@ func UpdateDepartment(c *gin.Context) {
 			}
 		}
 	}
-	result = models.DB.Model(&department).Updates(updates)
-	if result.Error != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新部门失败", "message": result.Error.Error()})
+	sync := newScorerSync(c)
+	changed := false
+	for key, original := range map[string]*uint{"leader_id": department.LeaderID, "parent_id": department.ParentID} {
+		if value, ok := updates[key].(*uint); ok && changedID(original, value) {
+			changed = true
+		}
+	}
+	if err := models.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&department).Updates(updates).Error; err != nil {
+			return err
+		}
+		if changed {
+			return sync.departmentChanged(tx, c, department.ID)
+		}
+		return nil
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新部门或同步评分人失败，未保存变更"})
 		return
 	}
+	if changed {
+		notifyAccessChanged()
+	}
+	notifyScorersChanged(sync.users)
 	department = models.Department{}
 	if err := models.DB.First(&department, departmentId).Error; err != nil {
 		c.JSON(500, gin.H{"error": "读取更新后的部门失败"})
@@ -272,6 +290,7 @@ func UpdateDepartment(c *gin.Context) {
 		"message":                        "部门更新成功",
 		"data":                           department,
 		"previous_leader_direct_reports": previousLeaderDirectReports,
+		"scorer_sync":                    sync,
 	})
 }
 

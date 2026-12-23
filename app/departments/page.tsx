@@ -1,5 +1,6 @@
 "use client"
 
+import { scorerSyncMessage } from "@/lib/scorer-sync"
 import { useState, useEffect, useCallback } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -140,6 +141,8 @@ export default function DepartmentsPage() {
       }
       if (editingDepartment) {
         const result = await departmentApi.update(editingDepartment.id, payload)
+        const syncMessage = scorerSyncMessage(result.scorer_sync)
+        if (syncMessage) toast.info(syncMessage, { duration: 10000 })
         if ((result.previous_leader_direct_reports || 0) > 0) {
           toast.info(`旧负责人仍是 ${result.previous_leader_direct_reports} 名员工的直属上级，未自动改写，请在员工管理中按需交接`, { duration: 10000 })
         }

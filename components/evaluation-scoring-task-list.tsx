@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { isAxiosError } from "axios"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -12,6 +13,7 @@ import { evaluationApi, scoreApi, type CanonicalEvaluationResult, type Evaluatio
 
 type Props = {
   evaluationId: number
+  assignmentRevision?: number
   onUpdated?: () => void
 }
 
@@ -39,7 +41,7 @@ const taskLabels: Record<string, string> = {
   rejected: "已退回", not_applicable: "不适用", locked: "已锁定",
 }
 
-export function EvaluationScoringTaskList({ evaluationId, onUpdated }: Props) {
+export function EvaluationScoringTaskList({ evaluationId, assignmentRevision, onUpdated }: Props) {
   const [data, setData] = useState<EvaluationScoringTaskList | null>(null)
   const [result, setResult] = useState<CanonicalEvaluationResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -51,29 +53,37 @@ export function EvaluationScoringTaskList({ evaluationId, onUpdated }: Props) {
     ? Math.round((data.completion.submitted / data.completion.required) * 100)
     : 100
 
+  const requestId = useRef(0)
   const refresh = async () => {
+    const request = ++requestId.current
     try {
       setLoading(true)
       setMessage(null)
       const response = await evaluationApi.getScoringTasks(evaluationId)
+      if (request !== requestId.current) return
       setData(response.data)
       try {
         const resultResponse = await evaluationApi.getCanonicalResult(evaluationId)
-        setResult(resultResponse.data)
+        if (request === requestId.current) setResult(resultResponse.data)
       } catch {
-        setResult(null)
+        if (request === requestId.current) setResult(null)
       }
     } catch (error) {
+      if (request !== requestId.current) return
+      if (isAxiosError(error) && [403, 404].includes(error.response?.status || 0)) {
+        setData(null)
+        setResult(null)
+      }
       setMessage(getApiErrorMessage(error, "当前考核没有可读取的新版评分任务"))
     } finally {
-      setLoading(false)
+      if (request === requestId.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evaluationId])
+  }, [evaluationId, assignmentRevision])
 
   const updateTask = async (taskId: number, score: string, comment: string, version: number, submit: boolean, notApplicable: boolean) => {
     const task = data?.tasks.find(item => item.id === taskId)
@@ -180,7 +190,7 @@ export function EvaluationScoringTaskList({ evaluationId, onUpdated }: Props) {
           <p className="text-sm text-muted-foreground">当前账号没有被分配可编辑的评分任务。</p>
         ) : (
           data.tasks.map(task => (
-            <TaskEditor key={task.id} task={task} busy={busyId === task.id} onSave={updateTask} labels={scorerLabels} />
+            <TaskEditor key={`${task.id}-${task.scorer_user_id}-${task.version}`} task={task} busy={busyId === task.id} onSave={updateTask} labels={scorerLabels} />
           ))
         )}
       </CardContent>

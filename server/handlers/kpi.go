@@ -402,13 +402,20 @@ func GetEvaluations(c *gin.Context) {
 
 // 创建评估
 func CreateEvaluation(c *gin.Context) {
-	var evaluation models.KPIEvaluation
-
-	if err := c.ShouldBindJSON(&evaluation); err != nil {
+	var input struct {
+		models.KPIEvaluation
+		Selections map[string]uint `json:"scorer_selections"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "请求参数错误",
 			"message": err.Error(),
 		})
+		return
+	}
+	evaluation := input.KPIEvaluation
+	if len(input.Selections) > 0 && !canManageScoringRoster(c) {
+		respondError(c, 403, "SCORER_SYNC_FORBIDDEN", "无权为本次考核指定评分人", nil)
 		return
 	}
 	if err := validateEvaluationPeriod(evaluation); err != nil {
@@ -471,6 +478,10 @@ func CreateEvaluation(c *gin.Context) {
 		return
 	}
 	workflowWrites := models.EvaluationWorkflowWritesEnabled()
+	if len(input.Selections) > 0 && !workflowWrites {
+		respondError(c, 409, "WORKFLOW_WRITES_DISABLED", "当前考核版本不支持指定评分人", nil)
+		return
+	}
 	if template.CalculationVersion == canonicalCalculationVersion && !workflowWrites {
 		respondError(c, http.StatusConflict, "WORKFLOW_WRITES_DISABLED", "当前为 "+models.EvaluationWorkflowMode()+" 模式，新模板考核需管理员显式启用 EVALUATION_WORKFLOW_MODE=enabled", nil)
 		return
@@ -479,6 +490,13 @@ func CreateEvaluation(c *gin.Context) {
 	if workflowWrites {
 		assignments, resolveErr := resolveTemplateScoringAssignments(models.DB, employee, template)
 		err = resolveErr
+		if err == nil && len(input.Selections) > 0 {
+			assignments, err = selectInitialScorers(assignments, input.Selections)
+			if err != nil {
+				respondError(c, 400, "INVALID_SCORER", err.Error(), nil)
+				return
+			}
+		}
 		if err == nil {
 			snapshot, err = buildWorkflowTemplateSnapshot(template, assignments)
 		}

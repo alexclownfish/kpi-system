@@ -7,6 +7,8 @@ import { storage } from "./storage"
 
 // 通知事件类型
 export type NotificationEventType =
+  | "access_changed"
+  | "scorer_assignments_changed"
   | "evaluation_created"
   | "evaluation_updated"
   | "evaluation_deleted"
@@ -87,7 +89,10 @@ const logger = {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined)
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, user } = useAuth()
+  const { user, loading, refreshUser } = useAuth()
+  // Refreshing /me replaces the user object, but must not reopen the stream.
+  const sessionUserId = loading ? undefined : user?.id
+  const sessionToken = sessionUserId ? storage.getItem("auth_token") : null
   const [isConnected, setIsConnected] = useState(false)
   const [isConnecting, setIsConnecting] = useState(false)
   const [lastMessage, setLastMessage] = useState<SSEMessage | null>(null)
@@ -96,33 +101,31 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const eventSourceRef = useRef<EventSource | null>(null)
   const messageCallbacksRef = useRef<Set<(message: SSEMessage) => void>>(new Set())
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  // Backoff updates must not tear down the connection effect itself.
+  const retriesRef = useRef(0)
 
   // 连接SSE
   const connect = useCallback(() => {
-    if (!isAuthenticated || !user || eventSourceRef.current) return
+    if (!sessionUserId || !sessionToken || storage.getItem("auth_token") !== sessionToken || eventSourceRef.current) return
 
     setIsConnecting(true)
 
     try {
-      const token = storage.getItem("auth_token")
-      if (!token) {
-        console.error("No auth token found")
-        setIsConnecting(false)
-        return
-      }
-
       const eventSource = sseApi.getStream()
-
+      const isCurrent = () => eventSourceRef.current === eventSource && storage.getItem("auth_token") === sessionToken
       eventSourceRef.current = eventSource
 
       eventSource.onopen = () => {
+        if (!isCurrent()) return
         logger.info("SSE连接已建立")
         setIsConnected(true)
         setIsConnecting(false)
+        retriesRef.current = 0
         setConnectionRetries(0)
       }
 
       eventSource.onmessage = event => {
+        if (!isCurrent()) return
         try {
           const message: SSEMessage = JSON.parse(event.data)
           logger.info("收到SSE消息:", message)
@@ -132,10 +135,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           // 处理不同类型的消息
           if (message.type === "connected") {
             logger.info("SSE连接确认:", message.data)
+            // Revalidate changes that might have been missed while offline.
+            void refreshUser()
           } else if (message.type === "heartbeat") {
             // 心跳消息，不需要特殊处理
             logger.info("收到心跳消息")
           } else {
+            if (message.type === "access_changed") void refreshUser()
             // 通知所有监听器
             messageCallbacksRef.current.forEach(callback => {
               try {
@@ -151,37 +157,33 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       }
 
       eventSource.onerror = error => {
+        if (!isCurrent()) return
         logger.error("SSE连接错误:", error)
         setIsConnected(false)
-        setIsConnecting(false)
-
-        if (eventSource.readyState === EventSource.CLOSED) {
-          logger.info("SSE连接已关闭，尝试重连...")
-
-          // 自动重连
-          if (MAX_RETRIES === -1 || connectionRetries < MAX_RETRIES) {
-            const retryInterval = RETRY_INTERVALS[Math.min(connectionRetries, RETRY_INTERVALS.length - 1)]
-            logger.info(`${retryInterval}秒后重试连接...`)
-
-            reconnectTimeoutRef.current = setTimeout(() => {
-              setConnectionRetries(prev => prev + 1)
-              // 先断开现有连接
-              if (eventSourceRef.current) {
-                eventSourceRef.current.close()
-                eventSourceRef.current = null
-              }
-              connect()
-            }, retryInterval * 1000)
-          } else {
-            logger.error("SSE连接重试次数已达上限")
-          }
+        // CONNECTING streams retry natively. Schedule one timer only for CLOSED.
+        setIsConnecting(eventSource.readyState === EventSource.CONNECTING)
+        if (eventSource.readyState !== EventSource.CLOSED || reconnectTimeoutRef.current !== null) return
+        const attempts = retriesRef.current
+        if (MAX_RETRIES !== -1 && attempts >= MAX_RETRIES) {
+          logger.error("SSE连接重试次数已达上限")
+          return
         }
+        const retryInterval = RETRY_INTERVALS[Math.min(attempts, RETRY_INTERVALS.length - 1)]
+        reconnectTimeoutRef.current = setTimeout(() => {
+          reconnectTimeoutRef.current = null
+          if (!isCurrent() || eventSource.readyState !== EventSource.CLOSED) return
+          retriesRef.current = attempts + 1
+          setConnectionRetries(attempts + 1)
+          eventSource.close()
+          eventSourceRef.current = null
+          connect()
+        }, retryInterval * 1000)
       }
     } catch (error) {
       logger.error("创建SSE连接失败:", error)
       setIsConnecting(false)
     }
-  }, [isAuthenticated, user, connectionRetries])
+  }, [sessionUserId, sessionToken, refreshUser])
 
   // 断开连接
   const disconnect = useCallback(() => {
@@ -197,6 +199,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
     setIsConnected(false)
     setIsConnecting(false)
+    retriesRef.current = 0
     setConnectionRetries(0)
     setLastMessage(null)
 
@@ -215,7 +218,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   // 自动连接管理
   useEffect(() => {
-    if (isAuthenticated && user) {
+    if (sessionUserId) {
       connect()
     } else {
       disconnect()
@@ -224,25 +227,24 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     return () => {
       disconnect()
     }
-  }, [isAuthenticated, user, connect, disconnect])
+  }, [sessionUserId, connect, disconnect])
 
   // 页面可见性变化时重连
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && isAuthenticated && user && !isConnected && !isConnecting) {
-        console.log("页面可见，重新连接SSE...")
-        connect()
-      }
+      if (document.visibilityState !== "visible" || !sessionUserId) return
+      void refreshUser()
+      if (!isConnected && !isConnecting) connect()
     }
 
     document.addEventListener("visibilitychange", handleVisibilityChange)
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
-  }, [isAuthenticated, user, isConnected, isConnecting, connect])
+  }, [sessionUserId, refreshUser, isConnected, isConnecting, connect])
 
   // 在线状态变化时重连
   useEffect(() => {
     const handleOnline = () => {
-      if (isAuthenticated && user && !isConnected && !isConnecting) {
+      if (sessionUserId && !isConnected && !isConnecting) {
         console.log("网络恢复，重新连接SSE...")
         connect()
       }
@@ -260,14 +262,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       window.removeEventListener("online", handleOnline)
       window.removeEventListener("offline", handleOffline)
     }
-  }, [isAuthenticated, user, isConnected, isConnecting, connect, disconnect])
-
-  // 清理资源
-  useEffect(() => {
-    return () => {
-      disconnect()
-    }
-  }, [disconnect])
+  }, [sessionUserId, isConnected, isConnecting, connect, disconnect])
 
   const value: NotificationContextType = {
     isConnected,

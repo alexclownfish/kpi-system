@@ -170,6 +170,7 @@ func SetupRoutes(r *gin.RouterGroup) {
 			evaluationRoutes.POST("", handlers.PermissionMiddleware("assessment:create"), handlers.CreateEvaluation)
 			evaluationRoutes.GET("/:id", handlers.PermissionMiddleware("assessment:view"), handlers.GetEvaluation)
 			evaluationRoutes.GET("/:id/scoring-tasks", handlers.PermissionAnyMiddleware("assessment:view", "review:view", "assessment:approve"), handlers.GetEvaluationScoringTasks)
+			evaluationRoutes.POST("/:id/sync-scorers", handlers.PermissionMiddleware("assessment:view"), handlers.PermissionMiddleware("assessment:edit"), handlers.PermissionMiddleware("responsibility:edit"), handlers.SyncEvaluationScorers)
 			evaluationRoutes.GET("/:id/result", handlers.PermissionAnyMiddleware("assessment:view", "review:view", "assessment:approve"), handlers.GetEvaluationCanonicalResult)
 			// Self-service summary and online confirmation are ownership-checked
 			// inside the handlers. Functional roles such as PM/CTO/product

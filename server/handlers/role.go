@@ -282,6 +282,13 @@ func UpdateRole(c *gin.Context) {
 		return
 	}
 	RecordAuditDetails(c, "update_role", "role", strconv.Itoa(int(role.ID)), "SUCCESS", fmt.Sprintf("name=%s scope=%s permissions=%d", request.Name, scope.Code, len(permissions)))
+	var affected []uint
+	if err := models.DB.Model(&models.UserRole{}).Where("role_id = ?", role.ID).Pluck("user_id", &affected).Error; err != nil {
+		// Access was committed. Ask all sessions to recheck if lookup fails.
+		notifyAccessChanged()
+	} else if len(affected) != 0 {
+		notifyAccessChanged(affected...)
+	}
 	result, _ := loadRoleSummary(models.DB, role.ID, true)
 	c.JSON(http.StatusOK, gin.H{"message": "角色更新成功", "data": result})
 }
@@ -460,6 +467,7 @@ func AssignRoleUsers(c *gin.Context) {
 		return
 	}
 	RecordAuditDetails(c, "assign_role_users", "role", strconv.Itoa(int(role.ID)), "SUCCESS", fmt.Sprintf("users=%d", len(employees)))
+	notifyAccessChanged(request.UserIDs...)
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("已为 %d 名用户分配角色", len(employees))})
 }
 
@@ -496,6 +504,7 @@ func AssignEmployeeRole(c *gin.Context) {
 		return
 	}
 	RecordAuditDetails(c, "assign_role", "employee", strconv.FormatUint(userID, 10), "SUCCESS", "role="+role.Code)
+	notifyAccessChanged(uint(userID))
 	c.JSON(http.StatusOK, gin.H{"message": "角色更新成功", "role": role})
 }
 

@@ -142,6 +142,33 @@ func (m *SSEManager) SendToUsers(userIDs []uint, message SSEMessage) {
 	}
 }
 
+// Unlike ordinary notifications, refresh signals include the operator's
+// other sessions and never wait on a slow client in an administrator's request.
+func (m *SSEManager) sendInvalidation(event string, userIDs []uint) {
+	targets := make(map[uint]bool, len(userIDs))
+	for _, id := range userIDs {
+		targets[id] = true
+	}
+	now := time.Now()
+	stamp := now.Format(time.RFC3339)
+	message := SSEMessage{
+		Type: event, Data: map[string]string{"timestamp": stamp},
+		Timestamp: stamp, ID: fmt.Sprintf("%s-%d", event, now.UnixNano()),
+	}
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	for _, conn := range m.connections {
+		if len(targets) > 0 && !targets[conn.UserID] {
+			continue
+		}
+		select {
+		case conn.Channel <- message:
+		default:
+			// Clients also revalidate on reconnection and returning to the tab.
+		}
+	}
+}
+
 // 获取在线用户数量
 func (m *SSEManager) GetOnlineCount() int {
 	m.mutex.RLock()

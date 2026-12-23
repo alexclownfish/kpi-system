@@ -13,6 +13,7 @@ import (
 	"dootask-kpi-server/models"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type canonicalScorerValue struct {
@@ -173,7 +174,7 @@ func validateCanonicalSnapshotWeights(snapshot parsedEvaluationSnapshot) error {
 
 func persistCanonicalEvaluationResult(tx *gorm.DB, evaluationID, calculatedBy uint) (models.EvaluationCalculationResult, canonicalEvaluationResult, error) {
 	var evaluation models.KPIEvaluation
-	if err := tx.First(&evaluation, evaluationID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&evaluation, evaluationID).Error; err != nil {
 		return models.EvaluationCalculationResult{}, canonicalEvaluationResult{}, err
 	}
 	snapshot, err := parseWorkflowSnapshotForEvaluation(evaluation)

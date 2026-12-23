@@ -11,6 +11,7 @@ import (
 	"dootask-kpi-server/models"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type evaluationResponsibilityRequest struct {
@@ -221,13 +222,22 @@ func CreateEvaluationResponsibility(c *gin.Context) {
 		active = *request.Active
 	}
 	item := models.EvaluationResponsibility{Code: request.Code, Name: strings.TrimSpace(request.Name), ScopeType: request.ScopeType, DepartmentID: request.DepartmentID, PositionType: strings.TrimSpace(request.PositionType), ProjectID: request.ProjectID, UserID: user.ID, Active: active, EffectiveFrom: from, EffectiveTo: to, CreatedBy: actorID(c)}
-	if err := models.DB.Create(&item).Error; err != nil {
+	sync := newScorerSync(c)
+	if err := models.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&item).Error; err != nil {
+			return err
+		}
+		if !item.Active {
+			return nil
+		}
+		return sync.responsibilitiesChanged(tx, c, item)
+	}); err != nil {
 		respondError(c, http.StatusInternalServerError, "RESPONSIBILITY_CREATE_FAILED", "评分职责创建失败", nil)
 		return
 	}
 	models.DB.Preload("User").Preload("Department").First(&item, item.ID)
 	RecordAuditDetails(c, "create_evaluation_responsibility", "evaluation_responsibility", strconv.FormatUint(uint64(item.ID), 10), "SUCCESS", fmt.Sprintf("code=%s user_id=%d", item.Code, item.UserID))
-	respondData(c, http.StatusCreated, responsibilityResponse(item), "评分职责创建成功")
+	sync.respond(c, http.StatusCreated, responsibilityResponse(item), "评分职责创建成功")
 }
 
 func UpdateEvaluationResponsibility(c *gin.Context) {
@@ -268,21 +278,12 @@ func UpdateEvaluationResponsibility(c *gin.Context) {
 	if request.Active != nil {
 		updates["active"] = *request.Active
 	}
-	if err := models.DB.Model(&models.EvaluationResponsibility{}).Where("id = ?", uint(id)).Updates(updates).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			respondError(c, http.StatusNotFound, "RESPONSIBILITY_NOT_FOUND", "评分职责不存在", nil)
-			return
-		}
-		respondError(c, http.StatusInternalServerError, "RESPONSIBILITY_UPDATE_FAILED", "评分职责更新失败", nil)
-		return
-	}
-	var item models.EvaluationResponsibility
-	if err := models.DB.Preload("User").Preload("Department").First(&item, uint(id)).Error; err != nil {
-		respondError(c, http.StatusNotFound, "RESPONSIBILITY_NOT_FOUND", "评分职责不存在", nil)
+	item, sync, err := updateResponsibilityAndScorers(c, uint(id), updates)
+	if err != nil {
 		return
 	}
 	RecordAuditDetails(c, "update_evaluation_responsibility", "evaluation_responsibility", strconv.FormatUint(id, 10), "SUCCESS", fmt.Sprintf("active=%t", item.Active))
-	respondData(c, http.StatusOK, responsibilityResponse(item), "评分职责更新成功")
+	sync.respond(c, http.StatusOK, responsibilityResponse(item), "评分职责更新成功")
 }
 
 func DeactivateEvaluationResponsibility(c *gin.Context) {
@@ -291,15 +292,42 @@ func DeactivateEvaluationResponsibility(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "INVALID_RESPONSIBILITY_ID", "评分职责ID无效", nil)
 		return
 	}
-	result := applyResponsibilityAdministrationScope(models.DB.Model(&models.EvaluationResponsibility{}), actorID(c)).Where("id = ?", uint(id)).Update("active", false)
-	if result.Error != nil {
-		respondError(c, http.StatusInternalServerError, "RESPONSIBILITY_DEACTIVATE_FAILED", "评分职责停用失败", nil)
-		return
-	}
-	if result.RowsAffected == 0 {
-		respondError(c, http.StatusNotFound, "RESPONSIBILITY_NOT_FOUND", "评分职责不存在", nil)
+	_, sync, err := updateResponsibilityAndScorers(c, uint(id), map[string]any{"active": false})
+	if err != nil {
 		return
 	}
 	RecordAudit(c, "deactivate_evaluation_responsibility", "evaluation_responsibility", strconv.FormatUint(id, 10), "SUCCESS")
-	respondData(c, http.StatusOK, gin.H{"id": uint(id), "active": false}, "评分职责已停用；已创建考核的评分任务不会被改写")
+	sync.respond(c, http.StatusOK, gin.H{"id": uint(id), "active": false}, "评分职责已停用")
+}
+
+// Verify both sides of an edit: the requested scope was checked by the
+// handler, and the original row must also belong to the operator.
+func updateResponsibilityAndScorers(c *gin.Context, id uint, updates map[string]any) (models.EvaluationResponsibility, *scorerSyncSummary, error) {
+	var item models.EvaluationResponsibility
+	sync := newScorerSync(c)
+	scope := applyResponsibilityAdministrationScope(models.DB.Model(&models.EvaluationResponsibility{}), actorID(c)).Select("id")
+	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		var old models.EvaluationResponsibility
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN (?)", scope).First(&old, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.EvaluationResponsibility{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		if err := tx.Preload("User").Preload("Department").First(&item, id).Error; err != nil {
+			return err
+		}
+		return sync.responsibilitiesChanged(tx, c, old, item)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		respondError(c, 404, "RESPONSIBILITY_NOT_FOUND", "评分职责不存在或超出管理范围", nil)
+	} else if err != nil {
+		respondError(c, 500, "RESPONSIBILITY_UPDATE_FAILED", "更新职责或同步评分人失败，未保存变更", nil)
+	}
+	return item, sync, err
+}
+
+func (s *scorerSyncSummary) respond(c *gin.Context, status int, data any, message string) {
+	notifyScorersChanged(s.users)
+	c.JSON(status, gin.H{"data": data, "message": message, "request_id": requestID(c), "scorer_sync": s})
 }

@@ -90,7 +90,7 @@ api.interceptors.response.use(
   response => response.data,
   error => {
     // 处理401错误，触发认证状态更新
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && error.config?.headers?.Authorization === `Bearer ${storage.getItem("auth_token")}`) {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("auth_unauthorized"))
       }
@@ -408,6 +408,26 @@ export interface KPIEvaluation {
   template?: KPITemplate
   scores?: KPIScore[]
 }
+
+export interface ScorerSyncSummary {
+  changed: number
+  drafts: number
+  skipped: number
+}
+
+export interface EvaluationScorerSyncPreview {
+  revision: string
+  changed: number
+  drafts: number
+  changes: Array<{ item_name: string; scorer_type: string; from_id: number; to_id: number; from: string; to: string; draft: boolean }>
+  warnings: string[]
+  choices: Array<{ scorer_type: string; selected_id: number; candidates: Array<{ id: number; name: string }> }>
+}
+
+type ScorerSyncRequest = { selections?: Record<string, number> } & (
+  | { preview: true }
+  | { preview: false; revision: string; confirm_drafts?: boolean }
+)
 
 export interface EvaluationScoringTask {
   id: number
@@ -849,7 +869,7 @@ export const departmentApi = {
   getById: (id: number): Promise<{ data: Department }> => api.get(`/departments/${id}`),
   create: (data: Omit<Department, "id" | "created_at">): Promise<{ data: Department }> =>
     api.post("/departments", data),
-  update: (id: number, data: Partial<Department>): Promise<{ data: Department; previous_leader_direct_reports?: number }> => api.put(`/departments/${id}`, data),
+  update: (id: number, data: Partial<Department>): Promise<{ data: Department; previous_leader_direct_reports?: number; scorer_sync?: ScorerSyncSummary }> => api.put(`/departments/${id}`, data),
   delete: (id: number): Promise<void> => api.delete(`/departments/${id}`),
 }
 
@@ -913,7 +933,7 @@ export const employeeApi = {
   },
   getById: (id: number): Promise<{ data: Employee }> => api.get(`/employees/${id}`),
   create: (data: CreateEmployeeRequest): Promise<{ data: Employee; message: string }> => api.post("/employees", data),
-  update: (id: number, data: EmployeeUpdateRequest): Promise<{ data: Employee }> => api.put(`/employees/${id}`, data),
+  update: (id: number, data: EmployeeUpdateRequest): Promise<{ data: Employee; scorer_sync?: ScorerSyncSummary }> => api.put(`/employees/${id}`, data),
   delete: (id: number): Promise<void> => api.delete(`/employees/${id}`),
   assignRole: (id: number, roleCode: string): Promise<{ message: string; role: Role }> =>
     api.put(`/employees/${id}/roles`, { role_code: roleCode }),
@@ -937,11 +957,11 @@ export const accessControlApi = {
 export const evaluationResponsibilityApi = {
   getAll: (params?: { code?: string; scope_type?: string; active?: boolean }): Promise<{ data: { items: EvaluationResponsibility[]; total: number } }> =>
     api.get("/evaluation-responsibilities", { params }),
-  create: (data: Partial<EvaluationResponsibility> & { code: string; name: string; scope_type: string; user_id: number }): Promise<{ data: EvaluationResponsibility; message: string }> =>
+  create: (data: Partial<EvaluationResponsibility> & { code: string; name: string; scope_type: string; user_id: number }): Promise<{ data: EvaluationResponsibility; message: string; scorer_sync?: ScorerSyncSummary }> =>
     api.post("/evaluation-responsibilities", data),
-  update: (id: number, data: Partial<EvaluationResponsibility> & { code: string; name: string; scope_type: string; user_id: number }): Promise<{ data: EvaluationResponsibility; message: string }> =>
+  update: (id: number, data: Partial<EvaluationResponsibility> & { code: string; name: string; scope_type: string; user_id: number }): Promise<{ data: EvaluationResponsibility; message: string; scorer_sync?: ScorerSyncSummary }> =>
     api.put(`/evaluation-responsibilities/${id}`, data),
-  deactivate: (id: number): Promise<{ data: { id: number; active: boolean }; message: string }> =>
+  deactivate: (id: number): Promise<{ data: { id: number; active: boolean }; message: string; scorer_sync?: ScorerSyncSummary }> =>
     api.delete(`/evaluation-responsibilities/${id}`),
 }
 
@@ -1000,10 +1020,12 @@ export const performanceRuleApi = {
 
 // KPI评估API
 export const evaluationApi = {
+  syncScorers: (id: number, data: ScorerSyncRequest): Promise<{ data: EvaluationScorerSyncPreview }> =>
+    api.post(`/evaluations/${id}/sync-scorers`, data),
   getAll: (params?: EvaluationPaginationParams): Promise<EvaluationPaginatedResponse> =>
     api.get("/evaluations", { params }),
   getById: (id: number): Promise<{ data: KPIEvaluation }> => api.get(`/evaluations/${id}`),
-  create: (data: Omit<KPIEvaluation, "id" | "created_at">): Promise<{ data: KPIEvaluation }> =>
+  create: (data: Omit<KPIEvaluation, "id" | "created_at"> & { scorer_selections?: Record<string, number> }): Promise<{ data: KPIEvaluation }> =>
     api.post("/evaluations", data),
   update: (id: number, data: Partial<KPIEvaluation>): Promise<{ data: KPIEvaluation }> =>
     api.put(`/evaluations/${id}`, data),

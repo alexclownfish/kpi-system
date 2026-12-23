@@ -1,5 +1,6 @@
 "use client"
 
+import { scorerSyncMessage } from "@/lib/scorer-sync"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -199,8 +200,10 @@ export default function EmployeesPage() {
         ...(formData.password ? { password: formData.password } : {}),
       }
 
+      let syncMessage = ""
       if (editingEmployee) {
-        await employeeApi.update(editingEmployee.id, submitData as EmployeeUpdateRequest)
+        const result = await employeeApi.update(editingEmployee.id, submitData as EmployeeUpdateRequest)
+        syncMessage = scorerSyncMessage(result.scorer_sync)
       } else {
         await employeeApi.create({ ...submitData, role: formData.role, password: formData.password })
       }
@@ -209,7 +212,7 @@ export default function EmployeesPage() {
       setDialogOpen(false)
       setEditingEmployee(null)
       setFormData({ name: "", email: "", password: "", confirmPassword: "", position: "", department_id: "", manager_id: "", role: "employee", is_active: true })
-      await Alert(editingEmployee ? "更新成功" : "创建成功", editingEmployee ? "员工信息已更新。" : "新员工已创建，可使用初始密码登录。")
+      await Alert(editingEmployee ? "更新成功" : "创建成功", editingEmployee ? "员工信息已更新。" + syncMessage : "新员工已创建，可使用初始密码登录。")
     } catch (error) {
       console.error("保存员工失败:", error)
       await Alert("保存失败", getApiErrorMessage(error, "保存员工失败"))

@@ -19,7 +19,7 @@ interface UnreadContextType {
 const UnreadContext = createContext<UnreadContextType | undefined>(undefined)
 
 export function UnreadProvider({ children }: { children: ReactNode }) {
-  const { userId } = useAuth()
+  const { user, userId } = useAuth()
   const { onMessage } = useNotification()
   const [unreadEvaluations, setUnreadEvaluations] = useState(0)
   const [unreadInvitations, setUnreadInvitations] = useState(0)
@@ -72,7 +72,7 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
       // 根据消息类型更新相应的数量
       const messageType = message.type
 
-      if (messageType.includes("evaluation")) {
+      if (messageType.includes("evaluation") || messageType === "scorer_assignments_changed") {
         // 评估相关消息，刷新评估数量
         refreshUnreadEvaluations()
       }
@@ -89,7 +89,7 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refreshUnreadEvaluations()
     refreshUnreadInvitations()
-  }, [refreshUnreadEvaluations, refreshUnreadInvitations])
+  }, [user, refreshUnreadEvaluations, refreshUnreadInvitations])
 
   return (
     <UnreadContext.Provider
