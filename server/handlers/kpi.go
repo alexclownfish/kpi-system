@@ -1138,8 +1138,9 @@ func DeleteEvaluation(c *gin.Context) {
 	}{
 		{&models.EvaluationScoringTask{}, "evaluation_id = ?", []any{evaluationId}},
 		{&models.EvaluationCalculationResult{}, "evaluation_id = ?", []any{evaluationId}},
-		{&models.EvaluationResultSnapshot{}, "evaluation_id = ?", []any{evaluationId}},
+		// Each confirmation references a snapshot via snapshot_id.
 		{&models.EvaluationConfirmation{}, "evaluation_id = ?", []any{evaluationId}},
+		{&models.EvaluationResultSnapshot{}, "evaluation_id = ?", []any{evaluationId}},
 		{&models.EvaluationSignoffSupplement{}, "evaluation_id = ?", []any{evaluationId}},
 		{&models.EvaluationComment{}, "evaluation_id = ?", []any{evaluationId}},
 		{&models.KPIScore{}, "evaluation_id = ?", []any{evaluationId}},

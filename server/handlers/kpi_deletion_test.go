@@ -15,12 +15,24 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:kpi-delete-evaluation?mode=memory&cache=shared"), &gorm.Config{})
+func newDeleteEvaluationDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	// Enforce the confirmation -> snapshot constraint on every connection, as PostgreSQL does.
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared&_foreign_keys=on"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := models.DB
+	t.Cleanup(func() {
+		models.DB = previous
+		conn.Close()
+	})
 	if err := db.AutoMigrate(
+		&models.DataScope{}, &models.RoleDataScope{}, &models.UserRole{}, &models.AuditLog{},
 		&models.Department{}, &models.Employee{}, &models.KPITemplate{}, &models.KPIDimension{}, &models.KPIItem{},
 		&models.KPIEvaluation{}, &models.KPIScore{}, &models.EvaluationScoringTask{}, &models.EvaluationCalculationResult{},
 		&models.EvaluationResultSnapshot{}, &models.EvaluationConfirmation{}, &models.EvaluationComment{},
@@ -30,6 +42,20 @@ func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) 
 		t.Fatal(err)
 	}
 	models.DB = db
+	return db
+}
+
+func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) {
+	testDeleteConfirmedEvaluation(t, "paper")
+}
+
+func TestDeleteEvaluationWithOnlineConfirmation(t *testing.T) {
+	testDeleteConfirmedEvaluation(t, "online")
+}
+
+func testDeleteConfirmedEvaluation(t *testing.T, method string) {
+	t.Helper()
+	db := newDeleteEvaluationDB(t)
 	department := models.Department{Name: "删除测试部门"}
 	if err := db.Create(&department).Error; err != nil {
 		t.Fatal(err)
@@ -58,28 +84,38 @@ func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) 
 	if err := db.Create(&evaluation).Error; err != nil {
 		t.Fatal(err)
 	}
+	create := func(row any) {
+		t.Helper()
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("create %T: %v", row, err)
+		}
+	}
 	score := 80.0
-	db.Create(&models.KPIScore{EvaluationID: evaluation.ID, ItemID: item.ID, FinalScore: &score})
-	db.Create(&models.EvaluationScoringTask{EvaluationID: evaluation.ID, ItemID: item.ID, ScorerUserID: employee.ID, ScorerType: "PM"})
-	db.Create(&models.EvaluationCalculationResult{EvaluationID: evaluation.ID, Version: 1, ResultJSON: `{}`, TotalScore: 80})
+	create(&models.KPIScore{EvaluationID: evaluation.ID, ItemID: item.ID, FinalScore: &score})
+	create(&models.EvaluationScoringTask{EvaluationID: evaluation.ID, ItemID: item.ID, ScorerUserID: employee.ID, ScorerType: "PM"})
+	create(&models.EvaluationCalculationResult{EvaluationID: evaluation.ID, Version: 1, ResultJSON: `{}`, TotalScore: 80})
 	snapshot := models.EvaluationResultSnapshot{EvaluationID: evaluation.ID, Version: 1, SnapshotJSON: `{}`, Checksum: "delete-checksum", CreatedBy: employee.ID}
-	db.Create(&snapshot)
-	db.Create(&models.EvaluationComment{EvaluationID: evaluation.ID, UserID: employee.ID, Content: "comment"})
+	create(&snapshot)
+	create(&models.EvaluationComment{EvaluationID: evaluation.ID, UserID: employee.ID, Content: "comment"})
 	invitation := models.EvaluationInvitation{EvaluationID: evaluation.ID, InviterID: employee.ID, InviteeID: employee.ID}
-	db.Create(&invitation)
-	db.Create(&models.InvitedScore{InvitationID: invitation.ID, ItemID: item.ID, Score: &score})
+	create(&invitation)
+	create(&models.InvitedScore{InvitationID: invitation.ID, ItemID: item.ID, Score: &score})
 	uploadDir := t.TempDir()
 	t.Setenv("SIGNOFF_UPLOAD_DIR", uploadDir)
+	confirmation := models.EvaluationConfirmation{EvaluationID: evaluation.ID, SnapshotID: snapshot.ID, Method: method, ConfirmedBy: employee.ID}
 	attachment := filepath.Join(uploadDir, "delete-signoff.pdf")
-	if err := os.WriteFile(attachment, []byte("signed"), 0600); err != nil {
-		t.Fatal(err)
+	if method == "paper" {
+		confirmation.AttachmentStoredName = filepath.Base(attachment)
+		if err := os.WriteFile(attachment, []byte("signed"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	db.Create(&models.EvaluationConfirmation{EvaluationID: evaluation.ID, SnapshotID: snapshot.ID, Method: "paper", ConfirmedBy: employee.ID, AttachmentStoredName: "delete-signoff.pdf"})
+	create(&confirmation)
 	supplementAttachment := filepath.Join(uploadDir, "delete-supplement.png")
 	if err := os.WriteFile(supplementAttachment, []byte("supplement"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	db.Create(&models.EvaluationSignoffSupplement{EvaluationID: evaluation.ID, UploadedBy: employee.ID, UploadedAt: time.Now(), AttachmentStoredName: "delete-supplement.png", AttachmentOriginalName: "supplement.png"})
+	create(&models.EvaluationSignoffSupplement{EvaluationID: evaluation.ID, UploadedBy: employee.ID, UploadedAt: time.Now(), AttachmentStoredName: "delete-supplement.png", AttachmentOriginalName: "supplement.png"})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -113,6 +149,9 @@ func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) 
 			t.Fatalf("orphan rows remain in %T: %d", model, count)
 		}
 	}
+	if err := db.First(&models.Employee{}, employee.ID).Error; err != nil {
+		t.Fatalf("employee must remain after assessment deletion: %v", err)
+	}
 	if _, err := os.Stat(attachment); !os.IsNotExist(err) {
 		t.Fatalf("paper attachment still exists: %v", err)
 	}
@@ -122,20 +161,7 @@ func TestDeleteEvaluationCleansWorkflowChildrenAndPaperAttachment(t *testing.T) 
 }
 
 func TestDeleteEvaluationRestoresSupplementWhenChildDeleteFails(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:kpi-delete-rollback?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(
-		&models.Department{}, &models.Employee{}, &models.KPITemplate{}, &models.KPIDimension{}, &models.KPIItem{},
-		&models.KPIEvaluation{}, &models.KPIScore{}, &models.EvaluationScoringTask{}, &models.EvaluationCalculationResult{},
-		&models.EvaluationResultSnapshot{}, &models.EvaluationConfirmation{}, &models.EvaluationComment{},
-		&models.EvaluationInvitation{}, &models.InvitedScore{}, &models.EvaluationSignoffSupplement{},
-	); err != nil {
-		t.Fatal(err)
-	}
-	models.DB = db
-
+	db := newDeleteEvaluationDB(t)
 	department := models.Department{Name: "删除回滚部门"}
 	if err := db.Create(&department).Error; err != nil {
 		t.Fatal(err)
@@ -202,13 +228,17 @@ func TestDeleteEvaluationRestoresSupplementWhenChildDeleteFails(t *testing.T) {
 	})
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/evaluations/"+uintStringForDeleteTest(evaluation.ID), nil))
-	if recorder.Code != http.StatusInternalServerError {
+	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), "evaluation_comments") {
 		t.Fatalf("status=%d body=%s, want child-delete failure", recorder.Code, recorder.Body.String())
 	}
 
 	var retained models.KPIEvaluation
 	if err := db.First(&retained, evaluation.ID).Error; err != nil {
 		t.Fatalf("evaluation should be restored after failed delete: %v", err)
+	}
+	var confirmation models.EvaluationConfirmation
+	if err := db.Preload("Snapshot").Where("evaluation_id = ?", evaluation.ID).First(&confirmation).Error; err != nil || confirmation.Snapshot.ID != snapshot.ID {
+		t.Fatalf("confirmation and its snapshot should be restored: %v", err)
 	}
 	var supplement models.EvaluationSignoffSupplement
 	if err := db.Where("evaluation_id = ?", evaluation.ID).First(&supplement).Error; err != nil {

@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react"
+import { isAxiosError } from "axios"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -123,8 +124,8 @@ export default function EvaluationsPage() {
     evaluation.calculation_version === "weighted-v2" ||
     ["draft", "self_evaluating", "scoring", "awaiting_review", "awaiting_employee_confirmation", "rejected", "cancelled"].includes(evaluation.status)
 
-  // 提取API错误信息的辅助函数
   const [evaluations, setEvaluations] = useState<KPIEvaluation[]>([])
+  const [deletingId, setDeletingId] = useState<number | null>(null)
   const [templates, setTemplates] = useState<KPITemplate[]>([])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [isCreatingEvaluation, setIsCreatingEvaluation] = useState(false)
@@ -2035,11 +2036,32 @@ export default function EvaluationsPage() {
   }, [searchParams, evaluations, handleViewDetails, selectedEvaluation, scoreDialogOpen, pathname])
 
   // 删除评估
-  const handleDelete = async (evaluationId: number) => {
-    const confirmed = await Confirm("确认删除", "确定要删除这条评估吗？此操作无法撤销。")
+  const handleDelete = async (evaluation: KPIEvaluation) => {
+    if (deletingId !== null || !hasPermission("assessment:delete")) return
+    const confirmed = await Confirm(
+      "确认删除",
+      `确定删除${evaluation.employee?.name || "该员工"}的考核（${getPeriodValue(evaluation)}）吗？关联评分、确认记录和签字附件也会删除，无法撤销。员工档案会保留。`,
+    )
     if (!confirmed) return
-    await evaluationApi.delete(evaluationId)
-    fetchEvaluations()
+    setDeletingId(evaluation.id)
+    try {
+      await evaluationApi.delete(evaluation.id)
+      toast.success("考核已删除")
+      if (currentPage > 1 && evaluations.length === 1) {
+        setCurrentPage(currentPage - 1)
+      } else {
+        await fetchEvaluations()
+      }
+    } catch (error) {
+      const status = isAxiosError(error) ? error.response?.status : undefined
+      let message = "删除考核失败，请稍后重试。"
+      if (status === 403) message = "你没有权限删除这条考核，请联系管理员核对权限和数据范围。"
+      if (status === 404) message = "这条考核已不存在，请刷新列表。"
+      if (!status) message = "未收到服务器响应，请先刷新列表确认考核是否仍在。"
+      await Alert("删除失败", message)
+    } finally {
+      setDeletingId(null)
+    }
   }
 
   // 当选中的评估或评论分页参数变化时，重新获取评论
@@ -2777,9 +2799,15 @@ export default function EvaluationsPage() {
                         <Button variant="outline" size="sm" onClick={() => handleViewDetails(evaluation)}>
                           <Eye className="w-4 h-4" />
                         </Button>
-                        {isHR && (
-                          <Button variant="outline" size="sm" onClick={() => handleDelete(evaluation.id)}>
-                            <Trash2 className="w-4 h-4" />
+                        {hasPermission("assessment:delete") && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={`删除${evaluation.employee?.name || "员工"}的考核`}
+                            disabled={deletingId !== null}
+                            onClick={() => handleDelete(evaluation)}
+                          >
+                            {deletingId === evaluation.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                           </Button>
                         )}
                       </div>
